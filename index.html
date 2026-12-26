@@ -75,6 +75,7 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
     try{ remindPatch(); }catch(e){ console.error("remindPatch", e); }
     try{ quickPatch(); }catch(e){ console.error("quickPatch", e); }
     try{ batchPatch(); }catch(e){ console.error("batchPatch", e); }
+    try{ streakPatch(); }catch(e){ console.error("streakPatch", e); }
     try{ routineEditPatch(); }catch(e){ console.error("routineEditPatch", e); }
   }
 
@@ -237,7 +238,7 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
       try{
         var r=await rpc("kp_approve_batch",{p_pin:S.pin,p_todo_ids:todos,p_req_ids:reqs});
         if(!r||r.ok!==true)return toast(r&&r.error?r.error:"실패했어요");
-        picks={};toast(r.count?who+r.count+"개 · +"+r.points+"점 승인했어요 🎉":"이미 승인된 항목이에요");
+        picks={};toast(r.count?who+r.count+"개 · +"+r.points+"점"+(r.bonus?" + 🔥연속 보너스 "+r.bonus+"점":" 승인했어요")+" 🎉":"이미 승인된 항목이에요");
         await load().catch(function(){});
       }catch(e){toast("연결이 불안해요. 내역을 확인해 주세요")}
       finally{busy=false}
@@ -248,11 +249,98 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
       if(!on.length)return toast("승인할 것을 체크하세요");
       return send(ids(on,"t"),ids(on,"r"),me().name+" ");
     };
+    // 하나씩 승인해도 연속 달성 보너스를 같은 자리에서 확인하도록 같은 함수를 쓴다
+    var baseDecide=decideTodo;
+    decideTodo=function(id,ok){return ok?send([id],[],""):baseDecide(id,ok)};
     // 관리 탭의 "체크된 할 일 한번에 승인"도 알림을 아이마다 한 번만 보낸다
     approveAll=function(){
       var w=S.todos.filter(function(t){return t.status==="done"});
       if(!w.length||!confirm(w.length+"개를 모두 승인할까요?"))return;
       return send(w.map(function(t){return t.id}),[],"");
+    };
+  }
+
+  // 연속 달성 보너스. 지급은 서버(kp_award_streak)가 승인할 때 하고, 여기는 설정과 표시만 한다.
+  // 세는 규칙(전부 승인된 날, 주말 건너뛰기, 반복)은 서버와 같아야 한다.
+  function streakPatch(){
+    if(typeof streakOf!=="function"||typeof S==="undefined")return;
+    var DEF={on:false,tiers:[{days:3,points:30},{days:5,points:70},{days:10,points:200}],repeat:true,skip_weekend:true};
+    function cfg(){var c=S.cfg.streak_bonus;return c&&Array.isArray(c.tiers)?c:DEF;}
+    function sorted(t){return t.slice().sort(function(a,b){return a.days-b.days});}
+    var baseStreak=streakOf;
+    streakOf=function(cid){
+      var c=cfg();if(!c.on)return baseStreak(cid);
+      var n=0;
+      for(var i=0;i<=120;i++){
+        var d=dayAgo(i),w=new Date(d+"T00:00:00Z").getUTCDay();
+        if(c.skip_weekend&&(w===0||w===6))continue;
+        var l=todosOf(cid,d),ok=l.length>0&&l.every(function(t){return t.status==="approved"});
+        if(ok)n++;else if(i>0)break;
+      }
+      return n;
+    };
+    function next(n){
+      var c=cfg(),t=sorted(c.tiers);if(!t.length)return null;
+      var L=t[t.length-1].days,p=c.repeat?n%L:n;
+      var x=t.find(function(y){return y.days>p});
+      return x?{left:x.days-p,points:x.points,pos:p,days:x.days}:null;
+    }
+    function card(){
+      if(!cfg().on)return "";
+      var n=streakOf(S.sel),x=next(n);
+      return '<div class="card"><h3>🔥 '+(n?n+"일 연속 달성 중":"연속 달성 도전")+'</h3>'
+        +(x?'<div class="sub">할 일을 전부 하는 날이 <b>'+x.left+'일</b> 더 이어지면 <b class="plus">+'+x.points+'점</b> 보너스!'+(cfg().skip_weekend?" (주말은 안 세요)":"")+'</div>'
+          +'<div class="bar"><i style="width:'+Math.round(x.pos/x.days*100)+'%"></i></div>'
+          :'<div class="sub" style="margin:0">보너스를 다 받았어요. 계속 이어가 볼까요?</div>')+'</div>\n';
+    }
+    var baseToday=vToday;
+    vToday=function(){
+      var html=baseToday(),at=html.indexOf('<div class="card">\n    <h3>🎯');
+      return at<0?html:html.slice(0,at)+card()+html.slice(at);
+    };
+    var base=vAdmin;
+    vAdmin=function(){
+      var html=base(),c=cfg();
+      var k='<div class="card"><h3>🔥 연속 달성 보너스</h3>'
+        +'<div class="sub">그날 할 일이 <b>전부 승인된 날</b>이 이어지면 보너스를 자동으로 줘요.</div>'
+        +(c.on?'<div class="chips">'+sorted(c.tiers).map(function(t){return '<span class="chip">'+t.days+'일 <b>+'+t.points+'</b></span>'}).join("")+'</div>'
+          +'<div class="hint">'+(c.skip_weekend?"주말은 안 세요":"주말도 세요")+' · '+(c.repeat?"다 채우면 처음부터 다시":"한 번 이어질 때 한 번만")+'</div>'
+          :'<span class="hint" style="margin:0">지금은 꺼져 있어요</span>')
+        +'<button class="btn solid" style="width:100%;margin-top:10px" onclick="sheetStreak()">⚙️ 보너스 설정</button></div>\n';
+      var at=html.indexOf('<div class="card"><h3>⏰');
+      if(at<0)at=html.indexOf('<div class="card">\n    <h3>⚙️ 설정</h3>');
+      return at<0?html+k:html.slice(0,at)+k+html.slice(at);
+    };
+    window.sheetStreak=function(){
+      if(!S.draft||!S.draft.tiers){var c=cfg();S.draft={on:S.cfg.streak_bonus?!!c.on:true,repeat:!!c.repeat,skip_weekend:!!c.skip_weekend,
+        tiers:sorted(c.tiers).map(function(t){return {days:t.days,points:t.points}})};}
+      var d=S.draft;
+      function sw(k,title,sub){return '<div class="row"><div class="t"><b style="white-space:normal">'+title+'</b><small>'+sub+'</small></div>'
+        +'<button class="btn sm '+(d[k]?"gold":"ghost")+'" onclick="S.draft.'+k+'=!S.draft.'+k+';sheetStreak()">'+(d[k]?"켜짐":"꺼짐")+'</button></div>';}
+      openSheet('<h3 style="margin-top:0">🔥 연속 달성 보너스</h3>'
+        +sw("on","보너스 주기","두 아이에게 똑같이 적용돼요")
+        +'<label class="f">며칠 연속이면 몇 점?</label>'
+        +d.tiers.map(function(t,i){
+          return '<div class="row"><input type="number" inputmode="numeric" min="1" aria-label="며칠" value="'+esc(t.days)+'" oninput="S.draft.tiers['+i+'].days=this.value" style="width:68px"><b>일</b>'
+            +'<span>→</span><input type="number" inputmode="numeric" min="1" aria-label="점수" value="'+esc(t.points)+'" oninput="S.draft.tiers['+i+'].points=this.value" style="flex:1;min-width:0"><b>점</b>'
+            +'<button class="btn sm ghost" onclick="S.draft.tiers.splice('+i+',1);sheetStreak()">✕</button></div>';
+        }).join("")
+        +'<button class="btn ghost" style="width:100%;margin:8px 0" onclick="S.draft.tiers.push({days:3,points:50});sheetStreak()">＋ 단계 추가</button>'
+        +sw("skip_weekend","주말은 건너뛰기","토 · 일은 안 해도 연속이 안 끊겨요")
+        +sw("repeat","다 채우면 처음부터 다시","끄면 한 번 이어질 때 한 번만 줘요")
+        +'<div class="hint">보너스는 저장한 날부터 줘요. 다 바꾼 뒤 <b>저장</b>을 눌러야 적용돼요.</div>'
+        +'<button class="btn gold" style="width:100%;margin-top:12px" onclick="saveStreak()">저장</button>');
+    };
+    window.saveStreak=async function(){
+      var d=S.draft,bad=false,seen={};
+      var t=d.tiers.map(function(x){return {days:Math.round(+x.days),points:Math.round(+x.points)}});
+      t.forEach(function(x){if(!(x.days>=1&&x.days<=100&&x.points>=1))bad=true;if(seen[x.days])bad="dup";seen[x.days]=1});
+      if(bad==="dup")return toast("같은 날수가 두 번 있어요");
+      if(bad)return toast("날수(1~100)와 점수를 확인해 주세요");
+      if(d.on&&!t.length)return toast("단계를 하나 이상 넣어 주세요");
+      var v={on:d.on,tiers:sorted(t),repeat:d.repeat,skip_weekend:d.skip_weekend,since:todayKST()};
+      if(!await admin("set_config",{k:"streak_bonus",v:v}))return;
+      closeSheet();toast(d.on?"연속 달성 보너스를 저장했어요 🔥":"연속 달성 보너스를 껐어요");await load();
     };
   }
 
