@@ -74,6 +74,7 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
     });
     try{ remindPatch(); }catch(e){ console.error("remindPatch", e); }
     try{ quickPatch(); }catch(e){ console.error("quickPatch", e); }
+    try{ batchPatch(); }catch(e){ console.error("batchPatch", e); }
     try{ routineEditPatch(); }catch(e){ console.error("routineEditPatch", e); }
   }
 
@@ -112,7 +113,7 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
     };
   }
 
-  // 일회성 점수 주기 / 깎기 (부모 모드 → 관리 탭). 버튼 점수는 kp_config.quick_points = {give:[..],take:[..]}
+  // 일회성 점수 주기 / 깎기 (부모 모드 → 오늘 · 관리 탭). 버튼 점수는 kp_config.quick_points = {give:[..],take:[..]}
   // (둘 다 양수로 저장). 비고는 내역 · 아이 알림에 보이도록 label 에 넣는다.
   function quickPatch(){
     if(typeof vAdmin!=="function"||typeof S==="undefined")return;
@@ -131,15 +132,23 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
     function both(note){
       return '<label class="f">👍 주기</label>'+chips("give",note)+'<label class="f">👎 깎기</label>'+chips("take",note);
     }
-    var base=vAdmin;
-    vAdmin=function(){
-      var html=base();
-      var card='<div class="card"><h3>⚡ 일회성 점수</h3>'
+    function quickCard(){
+      return '<div class="card"><h3>⚡ 일회성 점수</h3>'
         +'<div class="sub"><b>'+me().emoji+' '+esc(me().name)+'</b> 점수예요. 누르면 바로 저장돼요.</div>'
         +both(false)
         +'<div class="grid2" style="margin-top:12px"><button class="btn solid" onclick="sheetQuick()">📝 비고 넣고 저장</button>'
         +'<button class="btn ghost" onclick="sheetQuickCfg()">⚙️ 점수 설정</button></div>'
         +'<div class="hint">잘못 눌렀으면 내역 탭에서 지울 수 있어요.</div></div>\n';
+    }
+    var base=vAdmin,baseToday=vToday;
+    vToday=function(){
+      var html=baseToday();
+      if(!isParent())return html;
+      var at=html.indexOf('<div class="card">\n    <h3>🎯');
+      return at<0?quickCard()+html:html.slice(0,at)+quickCard()+html.slice(at);
+    };
+    vAdmin=function(){
+      var html=base(),card=quickCard();
       var at=html.indexOf('<div class="card">\n    <h3>✏️ 점수 직접 주기');
       return at<0?card+html:html.slice(0,at)+card+html.slice(at);
     };
@@ -179,6 +188,71 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
     window.saveQuickCfg=async function(){
       if(!await admin("set_config",{k:"quick_points",v:{give:clean(S.draft.give),take:clean(S.draft.take)}}))return;
       closeSheet();toast("점수 버튼을 바꿨어요");await load();
+    };
+  }
+
+  // 골라서 한번에 승인 (부모 모드 → 오늘 탭). 서버 kp_approve_batch 가 아이마다 알림을 한 번만 보낸다.
+  function batchPatch(){
+    if(typeof vToday!=="function"||typeof S==="undefined")return;
+    var picks={},busy=false; // picks: 사람이 직접 바꾼 체크만 기억. 기본은 아이가 완료 체크한 것만 켜짐
+    function items(){
+      var today=todayKST(),out=[];
+      S.todos.forEach(function(t){
+        if(t.child_id!==S.sel)return;
+        if(t.status==="done"||(t.todo_date===today&&t.status!=="approved"))
+          out.push({key:"t"+t.id,id:t.id,type:"t",label:t.label,points:t.points,def:t.status==="done",
+            note:(t.todo_date===today?"":t.todo_date+" · ")+(t.status==="done"?"아이가 체크함":t.status==="rejected"?"반려했던 것":"아직 체크 안 함")});
+      });
+      S.reqs.forEach(function(r){
+        if(r.child_id===S.sel&&r.status==="pending"&&r.kind==="earn")
+          out.push({key:"r"+r.id,id:r.id,type:"r",label:r.label,points:r.raw_points,def:false,note:"점수 신청"+(r.memo?" · "+r.memo:"")});
+      });
+      out.forEach(function(x){x.on=x.key in picks?picks[x.key]:x.def});
+      return out;
+    }
+    function card(){
+      var l=items();if(!l.length)return "";
+      var on=l.filter(function(x){return x.on}),sum=on.reduce(function(a,x){return a+x.points},0),all=on.length===l.length;
+      return '<div class="card"><h3>✅ 골라서 한번에 승인 <button class="btn sm ghost" style="float:right" onclick="batchAll('+(!all)+')">'+(all?"전체 해제":"전체 선택")+'</button></h3>'
+        +'<div class="sub"><b>'+me().emoji+' '+esc(me().name)+'</b>에게 점수 줄 것을 체크하세요. 알림은 한 번만 가요.</div>'
+        +l.map(function(x){
+          return '<div class="row" style="cursor:pointer" onclick="batchPick(\''+x.key+'\','+(!x.on)+')">'
+            +'<button class="check" aria-label="선택" style="'+(x.on?"background:var(--accent);border-color:var(--accent);color:#fff":"")+'">'+(x.on?"✓":"")+'</button>'
+            +'<div class="t"><b>'+esc(x.label)+'</b><small>'+esc(x.note)+'</small></div><div class="amt plus">+'+x.points+'</div></div>';
+        }).join("")
+        +'<button class="btn gold" style="width:100%;margin-top:12px;padding:13px;font-size:15px'+(on.length?"":";opacity:.5")+'" onclick="batchGo()">'
+        +(on.length?on.length+"개 · +"+sum+"점 한번에 승인":"승인할 것을 체크하세요")+'</button></div>\n';
+    }
+    var base=vToday;
+    vToday=function(){
+      var html=base();if(!isParent())return html;
+      var at=html.indexOf('<div class="card"><h3>⚡');
+      if(at<0)at=html.indexOf('<div class="card">\n    <h3>🎯');
+      return at<0?card()+html:html.slice(0,at)+card()+html.slice(at);
+    };
+    window.batchPick=function(k,v){picks[k]=v;render()};
+    window.batchAll=function(v){items().forEach(function(x){picks[x.key]=v});render()};
+    async function send(todos,reqs,who){
+      if(busy)return;busy=true;
+      try{
+        var r=await rpc("kp_approve_batch",{p_pin:S.pin,p_todo_ids:todos,p_req_ids:reqs});
+        if(!r||r.ok!==true)return toast(r&&r.error?r.error:"실패했어요");
+        picks={};toast(r.count?who+r.count+"개 · +"+r.points+"점 승인했어요 🎉":"이미 승인된 항목이에요");
+        await load().catch(function(){});
+      }catch(e){toast("연결이 불안해요. 내역을 확인해 주세요")}
+      finally{busy=false}
+    }
+    function ids(l,t){return l.filter(function(x){return x.type===t}).map(function(x){return x.id})}
+    window.batchGo=function(){
+      var on=items().filter(function(x){return x.on});
+      if(!on.length)return toast("승인할 것을 체크하세요");
+      return send(ids(on,"t"),ids(on,"r"),me().name+" ");
+    };
+    // 관리 탭의 "체크된 할 일 한번에 승인"도 알림을 아이마다 한 번만 보낸다
+    approveAll=function(){
+      var w=S.todos.filter(function(t){return t.status==="done"});
+      if(!w.length||!confirm(w.length+"개를 모두 승인할까요?"))return;
+      return send(w.map(function(t){return t.id}),[],"");
     };
   }
 
