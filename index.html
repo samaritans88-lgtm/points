@@ -73,6 +73,8 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
       document.body.appendChild(s);
     });
     try{ remindPatch(); }catch(e){ console.error("remindPatch", e); }
+    try{ quickPatch(); }catch(e){ console.error("quickPatch", e); }
+    try{ routineEditPatch(); }catch(e){ console.error("routineEditPatch", e); }
   }
 
   // 정기 알림 시간 설정 (부모 모드 → 관리 탭). 시간은 kp_config.remind_times 에 저장되고
@@ -107,6 +109,120 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
       t=t.filter(function(x,i){return t.indexOf(x)===i}).sort();
       if(!await admin("set_config",{k:"remind_times",v:t}))return;
       closeSheet();toast(t.length?"알림 시간 "+t.length+"개 저장했어요 ⏰":"정기 알림을 껐어요");await load();
+    };
+  }
+
+  // 일회성 점수 주기 / 깎기 (부모 모드 → 관리 탭). 버튼 점수는 kp_config.quick_points = {give:[..],take:[..]}
+  // (둘 다 양수로 저장). 비고는 내역 · 아이 알림에 보이도록 label 에 넣는다.
+  function quickPatch(){
+    if(typeof vAdmin!=="function"||typeof S==="undefined")return;
+    var DEF={give:[5,10,20,30,50,100],take:[5,10,20,30]}, busy=false;
+    function clean(a){
+      a=a.map(function(x){return Math.abs(Math.round(+x))}).filter(function(x){return x>0});
+      return a.filter(function(x,i){return a.indexOf(x)===i}).sort(function(x,y){return x-y});
+    }
+    function pts(k){var v=(S.cfg.quick_points||{})[k];return Array.isArray(v)?clean(v):DEF[k];}
+    function chips(k,note){
+      var sign=k==="give"?1:-1;
+      return '<div class="chips">'+(pts(k).map(function(n){
+        return '<button class="chip" style="font-size:16px;padding:11px 15px" onclick="quickGive('+(sign*n)+','+note+')"><b class="'+(sign<0?"m":"")+'">'+(sign<0?"-":"+")+n+'</b></button>';
+      }).join("")||'<span class="hint" style="margin:0">점수 버튼이 없어요</span>')+'</div>';
+    }
+    function both(note){
+      return '<label class="f">👍 주기</label>'+chips("give",note)+'<label class="f">👎 깎기</label>'+chips("take",note);
+    }
+    var base=vAdmin;
+    vAdmin=function(){
+      var html=base();
+      var card='<div class="card"><h3>⚡ 일회성 점수</h3>'
+        +'<div class="sub"><b>'+me().emoji+' '+esc(me().name)+'</b> 점수예요. 누르면 바로 저장돼요.</div>'
+        +both(false)
+        +'<div class="grid2" style="margin-top:12px"><button class="btn solid" onclick="sheetQuick()">📝 비고 넣고 저장</button>'
+        +'<button class="btn ghost" onclick="sheetQuickCfg()">⚙️ 점수 설정</button></div>'
+        +'<div class="hint">잘못 눌렀으면 내역 탭에서 지울 수 있어요.</div></div>\n';
+      var at=html.indexOf('<div class="card">\n    <h3>✏️ 점수 직접 주기');
+      return at<0?card+html:html.slice(0,at)+card+html.slice(at);
+    };
+    window.sheetQuick=function(){
+      openSheet('<h3 style="margin-top:0">📝 '+me().emoji+' '+esc(me().name)+' · 비고 넣고 저장</h3>'
+        +'<label class="f">비고</label><input id="qn" placeholder="예: 동생 숙제 도와줌">'
+        +'<div class="hint">비고를 쓰고 점수를 누르면 저장돼요.</div>'+both(true));
+    };
+    window.quickGive=async function(n,withNote){
+      if(busy)return;
+      var el=document.getElementById("qn"),note=withNote&&el?el.value.trim():"";
+      if(withNote&&!note)return toast("비고를 써주세요");
+      busy=true;
+      try{
+        var who=me().name;
+        if(!await admin("add_entry",{child_id:S.sel,kind:n>0?"earn":"adjust",raw_points:n,
+          label:note||(n>0?"일회성 점수":"일회성 감점"),category:"일회성"}))return;
+        if(withNote)closeSheet();
+        toast(who+" "+(n>0?"+":"")+n+"점 저장했어요");
+        await load().catch(function(){});
+      }catch(e){toast("연결이 불안해요. 내역을 확인해 주세요")}
+      finally{busy=false}
+    };
+    window.sheetQuickCfg=function(){
+      if(!S.draft||!S.draft.give)S.draft={give:pts("give").slice(),take:pts("take").slice()};
+      function list(k,title,sign){
+        return '<label class="f">'+title+'</label>'+S.draft[k].map(function(n,i){
+          return '<div class="row"><b>'+sign+'</b><input type="number" inputmode="numeric" min="1" value="'+n+'" oninput="S.draft.'+k+'['+i+']=this.value" style="flex:1">'
+            +'<button class="btn sm ghost" onclick="S.draft.'+k+'.splice('+i+',1);sheetQuickCfg()">✕</button></div>';
+        }).join("")+'<button class="btn ghost" style="width:100%;margin-top:8px" onclick="S.draft.'+k+'.push(10);sheetQuickCfg()">＋ 버튼 추가</button>';
+      }
+      openSheet('<h3 style="margin-top:0">⚙️ 일회성 점수 설정</h3>'
+        +'<div class="hint" style="margin:0 0 6px">버튼에 나올 점수예요. 다 바꾼 뒤 <b>저장</b>을 눌러야 적용돼요.</div>'
+        +list("give","👍 주는 점수","+")+list("take","👎 깎는 점수","-")
+        +'<button class="btn gold" style="width:100%;margin-top:14px" onclick="saveQuickCfg()">저장</button>');
+    };
+    window.saveQuickCfg=async function(){
+      if(!await admin("set_config",{k:"quick_points",v:{give:clean(S.draft.give),take:clean(S.draft.take)}}))return;
+      closeSheet();toast("점수 버튼을 바꿨어요");await load();
+    };
+  }
+
+  // 루틴 설정에서 루틴을 누르면 이름 · 점수 · 시간대 · 요일을 고친다 (서버 kp_routine_admin 의 upsert + id).
+  function routineEditPatch(){
+    if(typeof sheetRoutine!=="function"||typeof S==="undefined")return;
+    var base=sheetRoutine;
+    sheetRoutine=function(){
+      base();
+      var rs=S.routines.filter(function(r){return r.child_id===S.sel});
+      var rows=document.querySelectorAll("#sheetIn > .row");
+      if(rows.length!==rs.length)return;
+      rs.forEach(function(r,i){
+        var t=rows[i].querySelector(".t"),b=document.createElement("button");
+        b.className="btn sm solid";b.textContent="+"+r.points+"점 ✏️";
+        b.onclick=t.onclick=function(){sheetRoutineEdit(r.id)};
+        t.style.cursor="pointer";
+        t.after(b);
+      });
+      var h=document.querySelector("#sheetIn > .hint");
+      if(h)h.innerHTML+="<br><b>루틴을 누르면 점수 · 이름 · 요일을 바꿀 수 있어요.</b>";
+    };
+    window.sheetRoutineEdit=function(id){
+      var r=S.routines.find(function(x){return x.id===id});if(!r)return;
+      function step(n){return '<button class="btn" onclick="var e=document.getElementById(\'xp\');e.value=Math.max(0,(+e.value||0)+('+n+'))">'+(n>0?"+":"")+n+'</button>'}
+      openSheet('<h3 style="margin-top:0">✏️ '+me().emoji+' '+esc(me().name)+'의 루틴 고치기</h3>'
+        +'<label class="f">점수</label><div style="display:flex;gap:6px;align-items:center">'+step(-5)+step(-1)
+        +'<input id="xp" type="number" inputmode="numeric" min="0" value="'+r.points+'" style="flex:1;min-width:0;text-align:center;font-weight:800;font-size:20px">'+step(1)+step(5)+'</div>'
+        +'<label class="f">이름</label><input id="xl" value="'+esc(r.label)+'">'
+        +'<label class="f">시간대</label><select id="xs">'+SLOTS.map(function(s){return '<option value="'+s[0]+'"'+(s[0]===r.slot?" selected":"")+'>'+s[1]+' '+s[0]+'</option>'}).join("")+'</select>'
+        +'<label class="f">요일</label><div class="dow" id="xd">'+DOW.map(function(d,i){return '<button class="'+(r.dows.indexOf(i+1)>=0?"on":"")+'" data-d="'+(i+1)+'" onclick="this.classList.toggle(\'on\')">'+d+'</button>'}).join("")+'</div>'
+        +'<div class="hint">오늘 아직 체크 안 한 할 일에도 바로 적용돼요. 이미 받은 점수는 그대로예요.</div>'
+        +'<button class="btn gold" style="width:100%;margin-top:12px" onclick="saveRoutineEdit('+id+')">저장</button>'
+        +'<button class="btn ghost" style="width:100%;margin-top:8px" onclick="sheetRoutine()">← 루틴 목록</button>');
+    };
+    window.saveRoutineEdit=async function(id){
+      var g=function(x){return document.getElementById(x)};
+      var label=g("xl").value.trim(),raw=g("xp").value.trim(),p=Math.round(+raw);
+      var dows=[].slice.call(document.querySelectorAll("#xd button.on")).map(function(b){return +b.dataset.d});
+      if(!label)return toast("이름을 써주세요");
+      if(raw===""||!(p>=0))return toast("점수를 확인해주세요");
+      if(!dows.length)return toast("요일을 하나 이상 고르세요");
+      if(!await radmin("upsert",{id:id,label:label,points:p,slot:g("xs").value,dows:dows}))return;
+      toast("루틴을 바꿨어요 ("+p+"점)");await load();sheetRoutine();
     };
   }
 })();
