@@ -201,7 +201,7 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
       S.todos.forEach(function(t){
         if(t.child_id!==S.sel)return;
         if(t.status==="done"||(t.todo_date===today&&t.status!=="approved"))
-          out.push({key:"t"+t.id,id:t.id,type:"t",label:t.label,points:t.points,def:t.status==="done",
+          out.push({key:"t"+t.id,id:t.id,type:"t",status:t.status,label:t.label,points:t.points,def:t.status==="done",
             note:(t.todo_date===today?"":t.todo_date+" · ")+(t.status==="done"?"아이가 체크함":t.status==="rejected"?"반려했던 것":"아직 체크 안 함")});
       });
       S.reqs.forEach(function(r){
@@ -219,14 +219,24 @@ html,body{margin:0;background:#F4F6FB;color:#151823;
         +l.map(function(x){
           return '<div class="row" style="cursor:pointer" onclick="batchPick(\''+x.key+'\','+(!x.on)+')">'
             +'<button class="check" aria-label="선택" style="'+(x.on?"background:var(--accent);border-color:var(--accent);color:#fff":"")+'">'+(x.on?"✓":"")+'</button>'
-            +'<div class="t"><b>'+esc(x.label)+'</b><small>'+esc(x.note)+'</small></div><div class="amt plus">+'+x.points+'</div></div>';
+            +'<div class="t"><b>'+esc(x.label)+'</b><small>'+esc(x.note)+'</small></div><div class="amt plus">+'+x.points+'</div>'
+            +'<button class="btn sm ghost" onclick="event.stopPropagation();'
+            +(x.type==="r"?'decideReq('+x.id+',false)">거절':x.status==="done"?'decideTodo('+x.id+',false)">반려':'delTodo('+x.id+')">✕')+'</button></div>';
         }).join("")
         +'<button class="btn gold" style="width:100%;margin-top:12px;padding:13px;font-size:15px'+(on.length?"":";opacity:.5")+'" onclick="batchGo()">'
         +(on.length?on.length+"개 · +"+sum+"점 한번에 승인":"승인할 것을 체크하세요")+'</button></div>\n';
     }
+    // 부모 모드에서는 이 카드에 나온 항목을 아래 원래 목록(오늘 할 일 · 신청)에서 빼서 두 번 보이지 않게 한다
+    var hide=null,baseRow=todoRow;
+    todoRow=function(t){return hide&&hide["t"+t.id]?"":baseRow(t)};
     var base=vToday;
     vToday=function(){
-      var html=base();if(!isParent())return html;
+      if(!isParent())return base();
+      var html,reqs=S.reqs;
+      hide={};items().forEach(function(x){hide[x.key]=1});
+      try{S.reqs=reqs.filter(function(r){return !hide["r"+r.id]});html=base();}
+      finally{S.reqs=reqs;hide=null}
+      html=html.replace(/<div class="slot">(?:(?!<\/div>)[^])*<\/div>(?!<div class="row">)/g,""); // 비게 된 시간대 제목
       var at=html.indexOf('<div class="card"><h3>⚡');
       if(at<0)at=html.indexOf('<div class="card">\n    <h3>🎯');
       return at<0?card()+html:html.slice(0,at)+card()+html.slice(at);
